@@ -73,8 +73,11 @@ flowchart TD
     C --> E["Fixed 128 mm crop, 64³<br/>imaging.py"]
     C --> F["Tumour sub-region volumes<br/>first, last, change per month"]
 
-    E --> G["Frozen ResNet-18<br/>3 axial slices × 4 sequences<br/>2048 features"]
-    G --> H["Projection + log scan gap"]
+    E --> G["Selectable frozen encoder"]
+    G --> G2D["2D ImageNet ResNet-18<br/>3 central axial slices per sequence<br/>2048 features"]
+    G --> G3D["3D MedicalNet ResNet-18<br/>whole 64³ crop per sequence<br/>2048 features"]
+    G2D --> H["Projection + log scan gap"]
+    G3D --> H
     H --> I["GRU over longitudinal scans<br/>model.py"]
 
     D --> J["Tabular feature vector"]
@@ -94,15 +97,16 @@ flowchart TD
 |---|---|
 | Crop | Fixed physical crop of 128 mm around the tumour centre |
 | Resize | 64 × 64 × 64 per MRI sequence |
-| Encoder | Frozen ImageNet-pretrained ResNet-18 |
-| Slice extraction | Three central axial slices per sequence |
-| Feature extraction | Four MRI sequences, producing 2048 features per scan |
-| Caching | Features computed once per scan because the encoder is frozen |
+| Encoder | Selectable frozen 2D ImageNet ResNet-18 (default) or 3D MedicalNet-pretrained ResNet-18 |
+| 2D input | Three central axial slices per MRI sequence |
+| 3D input | Whole 64 × 64 × 64 crop for each MRI sequence |
+| Feature extraction | Four MRI sequences, producing 2048 features per scan with either encoder |
+| Caching | Features cached per patient; cache keys distinguish the encoder |
 | Temporal projection | Projection to 32 dimensions |
 | Scan timing | Log-transformed days since the previous scan |
 | Temporal model | Single-layer GRU |
 
-The encoder is pretrained on natural images rather than MRI. This is a deliberate design choice for a relatively small cohort, reducing the number of trainable parameters and the risk of overfitting.
+The default 2D encoder is pretrained on natural images rather than MRI. The selectable 3D encoder uses MedicalNet-pretrained weights. Both encoders are frozen to reduce the number of trainable parameters and the risk of overfitting in a relatively small cohort.
 
 ### 4.2 Tabular Branch
 
@@ -165,6 +169,7 @@ The deep learning model is considered beneficial only if it demonstrates improve
 image.png
 configs/
     example.yaml          # Configuration template
+    medicalnet3d.yaml     # MedicalNet 3D encoder configuration
 scripts/
     run.py                # Cohort, feature extraction, CV and results
 
@@ -172,7 +177,8 @@ src/glioma/
     cohort.py             # Eligibility, time and event after landmark
     clinical.py           # Clinical preprocessing and encoding
     imaging.py            # MRI loading, tumour volumes and cropping
-    features.py           # Frozen ResNet-18 feature extraction
+    features.py           # Selectable frozen 2D/3D feature extraction
+    cnn3d.py              # MedicalNet-style 3D ResNet-18 and checkpoint loading
     model.py              # GRU + tabular Cox model
     survival.py           # Cox loss, Breslow baseline and metrics
     train.py              # Fold training and early stopping
@@ -200,7 +206,7 @@ pip install -e .
 pip install -r requirements.txt
 ```
 
-The first feature-extraction run downloads the pretrained ResNet-18 weights and therefore requires internet access.
+The default 2D encoder downloads the pretrained ImageNet ResNet-18 weights on first use and therefore requires internet access. The 3D encoder requires a local MedicalNet checkpoint path in `weights_3d`; loading is strict, and missing or mismatched weights raise an error without a random-weight fallback.
 
 ## 9. Usage
 
@@ -226,6 +232,8 @@ landmark_scan: 2
 
 **Note:** Clinical workbook column names must match exactly, including trailing spaces.
 
+To use the 3D encoder, set `encoder: medicalnet_resnet18_3d` and provide the local checkpoint path in `weights_3d`. `configs/medicalnet3d.yaml` is an example configuration.
+
 ### Step 3: Inspect the Landmark Cohort
 
 Run cohort construction without model training:
@@ -240,6 +248,12 @@ python scripts/run.py --config configs/local.yaml --cohort-only
 python scripts/run.py --config configs/local.yaml
 ```
 
+For the MedicalNet 3D alternative, set the dataset paths and checkpoint path in `configs/medicalnet3d.yaml`, then run:
+
+```bash
+python scripts/run.py --config configs/medicalnet3d.yaml
+```
+
 This executes cohort construction, feature extraction, repeated cross-validation, model comparisons, and evaluation.
 
 ### Step 5: Run Tests
@@ -252,7 +266,7 @@ pytest -q
 
 - **Small cohort:** Landmark eligibility criteria may substantially reduce the number of patients and progression events, resulting in wide uncertainty intervals.
 - **Censoring approximation:** The last MRI day is used as a proxy for the end of follow-up.
-- **Image representation:** The encoder is pretrained on natural images and processes only three axial slices per MRI sequence, limiting the spatial information captured.
+- **Image representation:** The default 2D encoder is pretrained on natural images and processes only three axial slices per MRI sequence. The 3D alternative uses MedicalNet-pretrained weights and the full crop, but both representations may miss useful MRI information.
 - **Segmentation quality:** Automated tumour masks are used as provided and may contain segmentation errors.
 - **Single-centre dataset:** The dataset includes mixed scanner types and field strengths, with no external validation.
 - **Retrospective data:** Clinical variables may contain missing or incomplete entries.

@@ -3,6 +3,8 @@ data_root: /path/to/MU-Glioma-Post
 clinical_excel: /path/to/clinical.xlsx
 sheet: data
 cache_dir: outputs/cache
+encoder: resnet18_2d  # or medicalnet_resnet18_3d
+weights_3d: null
 
 landmark_scan: 2
 id_col: Patient_ID

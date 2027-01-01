@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from glioma.cohort import build_cohort
 from glioma.clinical import clinical_frame
 from glioma.evaluate import cross_validate
-from glioma.features import cache_path, make_backbone, patient_arrays
+from glioma.features import cache_path, encoder_name, make_backbone, patient_arrays
 
 
 def _normalise_id(value) -> str:
@@ -71,7 +71,8 @@ def extract_arrays(cohort, cfg, device):
     cache_dir = Path(cfg["cache_dir"])
     needs_weights = any(not cache_path(cache_dir, row[cfg["id_col"]], cfg).is_file()
                         for row, _ in patients)
-    network = make_backbone(device) if needs_weights else None
+    network = (make_backbone(device, encoder_name(cfg), cfg.get("weights_3d"))
+               if needs_weights else None)
     image_rows, gap_rows, volume_rows = [], [], []
     kept, errors = [], []
     for row, folder in patients:

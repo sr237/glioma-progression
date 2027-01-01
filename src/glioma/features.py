@@ -10,10 +10,29 @@ import torch
 import torch.nn.functional as F
 from torchvision.models import ResNet18_Weights, resnet18
 
+from .cnn3d import load_medicalnet
 from .imaging import load_timepoint
 
+ENCODERS = {
+    "resnet18_2d": "resnet18-imagenet-v1",
+    "medicalnet_resnet18_3d": "resnet18-medicalnet3d-v2",
+}
 
-def make_backbone(device: str | torch.device):
+
+def encoder_name(cfg: dict) -> str:
+    name = cfg.get("encoder", "resnet18_2d")
+    if name not in ENCODERS:
+        raise ValueError(f"encoder must be one of {sorted(ENCODERS)}, got {name!r}")
+    return name
+
+
+def make_backbone(device: str | torch.device, encoder="resnet18_2d", weights_3d=None):
+    if encoder not in ENCODERS:
+        raise ValueError(f"Unknown encoder: {encoder!r}")
+    if encoder == "medicalnet_resnet18_3d":
+        if not weights_3d:
+            raise ValueError("Set weights_3d to the MedicalNet ResNet-18 checkpoint path")
+        return load_medicalnet(weights_3d).eval().requires_grad_(False).to(device)
     try:
         network = resnet18(weights=ResNet18_Weights.DEFAULT)
     except Exception as exc:
@@ -41,8 +60,16 @@ def embed(volume: torch.Tensor, network, device: str | torch.device) -> np.ndarr
     return network(batch).reshape(-1).cpu().numpy().astype(np.float32)
 
 
+@torch.inference_mode()
+def embed_3d(volume: torch.Tensor, network, device: str | torch.device) -> np.ndarray:
+    """Four z-scored modalities, each encoded as a volume: 4 x 512 = 2048 values."""
+    return network(volume.unsqueeze(1).to(device)).reshape(-1).cpu().numpy().astype(np.float32)
+
+
 def cache_path(cache_dir: Path, patient_id, cfg: dict) -> Path:
-    key = f"{patient_id}|{cfg['landmark_scan']}|{cfg['crop_mm']}|{cfg['size']}|resnet18-imagenet-v1"
+    encoder = encoder_name(cfg)
+    key = (f"{patient_id}|{cfg['landmark_scan']}|{cfg['crop_mm']}|{cfg['size']}|"
+           f"{ENCODERS[encoder]}")
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     return cache_dir / f"{digest}.npz"
 
@@ -59,6 +86,7 @@ def patient_arrays(patient_dir: Path, patient_id, scan_days: list[float], networ
 
     features, volumes = [], []
     k = int(cfg["landmark_scan"])
+    encode = embed_3d if encoder_name(cfg) == "medicalnet_resnet18_3d" else embed
     if len(scan_days) != k:
         raise ValueError(f"{patient_id}: expected {k} scan days through landmark, got {len(scan_days)}")
     for index in range(1, k + 1):
@@ -66,7 +94,7 @@ def patient_arrays(patient_dir: Path, patient_id, scan_days: list[float], networ
         if not scan_dir.is_dir():
             raise FileNotFoundError(f"{patient_id}: missing landmark input folder {scan_dir}")
         image, subregion_volumes = load_timepoint(scan_dir, cfg["crop_mm"], cfg["size"])
-        features.append(embed(image, network, device))
+        features.append(encode(image, network, device))
         volumes.append(subregion_volumes)
 
     days = np.asarray(scan_days, dtype=np.float32)

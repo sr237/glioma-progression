@@ -98,3 +98,12 @@ def test_full_train_and_evaluate_on_small_fake_data():
     assert len(results["oof"]) == n * 5
     assert not results["paired"].empty
     assert not results["cis"].empty
+
+
+def test_3d_encoder_output_shape():
+    from glioma.cnn3d import MedicalNet3D
+    from glioma.features import embed_3d
+
+    network = MedicalNet3D().eval()  # random weights: shape check only
+    result = embed_3d(torch.zeros(4, 32, 32, 32), network, "cpu")
+    assert result.shape == (2048,)
