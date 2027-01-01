@@ -1,11 +1,10 @@
 torch
+torchvision
 numpy
 pandas
-scikit-learn
-lifelines
-scikit-survival
-tqdm
-nibabel
-monai
 openpyxl
+scikit-learn>=1.2
+scikit-survival
+nibabel
 PyYAML
+pytest

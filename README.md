@@ -1,405 +1,271 @@
-# Longitudinal Glioma Progression Risk Modeling
+# Landmark Glioma Progression Study
 
-### Multimodal 3D CNN–LSTM Architecture for Survival Analysis
+**Does longitudinal MRI predict progression after a landmark scan better than clinical data and tumour volumes alone?**
 
-## Overview
+A reproducible, leakage-controlled comparison of clinical, imaging, and combined survival models using the MU-Glioma-Post dataset.
 
-This project aims to predict **glioma progression risk over time** by integrating longitudinal 3D brain MRI scans with clinical information. It combines volumetric feature extraction, temporal sequence learning, and survival analysis to capture both spatial tumour characteristics and changes in tumour appearance across successive MRI examinations.
 
-The proposed framework uses:
 
-- **3D CNN:** Extracts spatial and volumetric tumour features from MRI scans.
-- **LSTM:** Learns temporal patterns across longitudinal MRI examinations.
-- **Clinical MLP:** Encodes patient-level clinical and molecular characteristics.
-- **Multimodal Fusion:** Integrates imaging and clinical representations.
-- **Cox Proportional Hazards Model:** Estimates patient-specific progression risk while accounting for censored observations.
-
-The primary objective is to develop a unified framework for longitudinal glioma progression risk estimation rather than conventional binary classification.
+![Study Pipeline](image.png)
 
 ---
 
-## Dataset
+## 1. Research Question
 
-The project uses the **MU-Glioma-Post dataset**, sourced from [The Cancer Imaging Archive (TCIA)](https://www.cancerimagingarchive.net/).
+After a patient's *k*-th follow-up MRI (the **landmark**), how accurately can we predict the time to first progression using:
 
-The dataset provides longitudinal MRI examinations and associated clinical information for glioma patients.
+1. Clinical variables and tumour sub-region volumes only.
+2. Imaging features only.
+3. Both clinical and imaging features.
 
-### Data modalities
+The study is designed to evaluate whether longitudinal MRI provides additional predictive value beyond clinical information and tumour volumes. A finding that imaging adds little predictive value is also a valid and useful outcome.
 
-| Data component | Description |
+## 2. Dataset
+
+**MU-Glioma-Post**: A post-treatment glioma MRI dataset containing automated multi-sequence segmentation and clinical features.
+
+- **203 patients**
+- **594 timepoints**
+- Up to six scans per patient
+
+**References:**
+- [MU-Glioma-Post: A comprehensive dataset of automated MR multi-sequence segmentation and clinical features](https://pmc.ncbi.nlm.nih.gov/articles/PMC12635165/)
+- [The Cancer Imaging Archive (TCIA)](https://www.cancerimagingarchive.net/)
+
+Each scan folder contains four MRI sequences (T1, T1CE, T2, and FLAIR) and a tumour segmentation mask with labels 1–4:
+
+| Label | Tumour sub-region |
 |---|---|
-| T1 | Anatomical MRI |
-| T1CE | Contrast-enhanced T1 MRI |
-| T2 | T2-weighted MRI |
-| FLAIR | Fluid-attenuated inversion recovery |
-| Segmentation masks | Tumour sub-region annotations |
-| Clinical features | Demographic, molecular and clinical variables |
-| Survival information | Progression event and follow-up time |
+| 1 | Non-enhancing core |
+| 2 | Oedema |
+| 3 | Enhancing tumour |
+| 4 | Resection cavity |
 
-### Input representation
+## 3. Study Design
 
-Each MRI examination is represented using eight channels:
+### 3.1 Landmark Cohort (`cohort.py`)
 
-- Four MRI modalities: T1, T1CE, T2 and FLAIR.
-- Four tumour segmentation channels derived from the available segmentation labels.
+| Rule | Rationale |
+|---|---|
+| Landmark = *k*-th MRI (default: 2, configurable) | Defines the prediction timepoint |
+| Use only scans available up to the landmark | Prevents future information leakage |
+| Include patients progression-free after the landmark | Ensures prediction looks forward |
+| Start survival time at the landmark day | Excludes diagnosis-to-landmark time |
+| Exclude unknown progression labels | Avoids treating missing outcomes as negative |
+| Censoring time = last MRI day | Approximates the end of follow-up |
 
-MRI volumes are preprocessed, spatially aligned, and converted into tumour-centred 3D crops.
+### 3.2 Leakage Control
 
-**Proposed input dimensions:**
+- Model inputs are restricted to an approved and reviewed column list.
+- Progression type, second progression, hospice, death, and all post-landmark dates are excluded.
+- Treatment variables are included only when dated on or before the landmark.
+- Imputation, encoding, scaling, and the Breslow baseline hazard are fitted using training folds only.
+- Automated tests verify that information dated after the landmark does not enter model inputs.
 
-- Maximum longitudinal examinations: 6 per patient.
-- Spatial dimensions: 64 × 64 × 64.
-- Channels per examination: 8.
-
-The resulting input tensor has the shape:
-
-`(Batch, Time, Channels, Depth, Height, Width)`
-
-`(B, T, 8, 64, 64, 64)`
-
-Patients with fewer examinations are handled using sequence padding and masking.
-
----
-
-## Model Architecture
-
-The proposed model follows a multimodal longitudinal survival-learning framework.
-
-### Architecture overview
+## 4. Model Architecture
 
 ```mermaid
 flowchart TD
-    A["Longitudinal 3D MRI Scans"] --> B["3D CNN Encoder"]
-    B --> C["Per-Scan Feature Vectors"]
-    C --> D["Temporal LSTM"]
-    D --> E["Longitudinal Imaging Embedding"]
+    A["Clinical data + MRI folders"] --> B["Landmark cohort<br/>cohort.py"]
+    B --> C["Scans up to landmark"]
+    B --> D["Clinical variables<br/>clinical.py"]
 
-    F["Clinical Features"] --> G["Clinical MLP"]
-    G --> H["Clinical Embedding"]
+    C --> E["Fixed 128 mm crop, 64³<br/>imaging.py"]
+    C --> F["Tumour sub-region volumes<br/>first, last, change per month"]
 
-    E --> I["Multimodal Feature Fusion"]
-    H --> I
+    E --> G["Frozen ResNet-18<br/>3 axial slices × 4 sequences<br/>2048 features"]
+    G --> H["Projection + log scan gap"]
+    H --> I["GRU over longitudinal scans<br/>model.py"]
 
-    I --> J["Fully Connected Layers"]
-    J --> K["Cox Risk Prediction Head"]
-    K --> L["Patient-Specific Log-Risk Score"]
-    L --> M["Survival / Progression Risk Estimation"]
+    D --> J["Tabular feature vector"]
+    F --> J
+
+    I --> K["Feature concatenation"]
+    J --> K
+
+    K --> L["Linear Cox head<br/>Log-risk"]
+    L --> M["Breslow baseline hazard"]
+    M --> N["C-index, time-dependent AUC<br/>Integrated Brier Score"]
 ```
 
-### 1. 3D CNN — Volumetric Feature Extraction
+### 4.1 Imaging Branch
 
-A custom 3D Convolutional Neural Network processes each MRI examination independently using shared encoder weights.
-
-Unlike 2D CNNs that process individual slices, 3D convolutions capture spatial relationships across depth, height, and width.
-
-**Encoder configuration:**
-
-| Layer | Output channels | Operation |
-|---|---:|---|
-| Input | 8 | 64 × 64 × 64 volume |
-| Block 1 | 16 | Conv3D + BatchNorm + ReLU |
-| Block 2 | 32 | Conv3D + BatchNorm + ReLU |
-| Block 3 | 64 | Conv3D + BatchNorm + ReLU |
-| Pooling | — | MaxPool3D |
-| Global pooling | — | Adaptive Average Pooling |
-| Projection | 128 | Fully connected layer |
-
-Each MRI examination is converted into a **128-dimensional feature vector**.
-
-The same CNN encoder is applied to every examination, ensuring consistent feature extraction across timepoints.
-
-### 2. LSTM — Longitudinal Temporal Modeling
-
-The extracted MRI feature vectors are arranged chronologically and passed to an LSTM network.
-
-For a patient with multiple examinations:
-
-\[
-X = [x_1,x_2,\ldots,x_T]
-\]
-
-where each \(x_t\) represents the 128-dimensional imaging feature vector at timepoint \(t\).
-
-The LSTM learns temporal dependencies and captures changes in tumour characteristics across successive examinations.
-
-**Configuration:**
-
-- Input dimension: 128
-- Hidden dimension: 256
-- Layers: 1
-- Sequence handling: Padding and masking for variable-length sequences
-
-The final valid hidden representation provides a **256-dimensional longitudinal imaging embedding**.
-
-### 3. Clinical MLP — Clinical Feature Representation
-
-Clinical information is processed independently using a Multi-Layer Perceptron.
-
-The preprocessing pipeline handles:
-
-- Missing-value processing.
-- Categorical feature encoding.
-- Numerical feature normalization.
-- Clinical feature dimensionality reduction using PCA, where configured.
-
-The MLP learns a compact representation of patient-level clinical characteristics.
-
-**Configuration:**
-
-- Input: Preprocessed clinical features.
-- Fully connected layers with BatchNorm and ReLU.
-- Dropout for regularization.
-- Output embedding: 128 dimensions.
-
-PCA and other learned preprocessing transformations must be fitted exclusively on training data within each cross-validation fold to prevent data leakage.
-
-### 4. Multimodal Feature Fusion
-
-The imaging and clinical embeddings are concatenated to create a unified patient representation.
-
-\[
-Z = [Z_{\text{MRI}} \, || \, Z_{\text{Clinical}}]
-\]
-
-Where:
-
-- \(Z_{\text{MRI}} \in \mathbb{R}^{256}\)
-- \(Z_{\text{Clinical}} \in \mathbb{R}^{128}\)
-
-The resulting fused representation has **384 dimensions**.
-
-This representation combines volumetric tumour characteristics, longitudinal imaging patterns, and clinical information.
-
-### 5. Cox Survival Prediction Head
-
-The fused representation is passed through fully connected layers to produce a single patient-specific log-risk score.
-
-\[
-h_\theta(x) = \text{LogRisk}(x)
-\]
-
-The model is trained using the **Cox Proportional Hazards partial likelihood**, which incorporates both progression events and censored observations.
-
-For patient \(i\):
-
-- \(T_i\): Observed progression or censoring time.
-- \(\delta_i\): Event indicator (1 = progression, 0 = censored).
-- \(h_\theta(x_i)\): Predicted log-risk score.
-
-The negative Cox partial log-likelihood is:
-
-\[
-\mathcal{L}_{Cox} =
--\sum_{i:\delta_i=1}
-\left[
-h_\theta(x_i) -
-\log\left(
-\sum_{j:T_j\geq T_i}
-e^{h_\theta(x_j)}
-\right)
-\right]
-\]
-
-This objective allows the model to learn relative progression risk without requiring every patient to experience a progression event during follow-up.
-
-The baseline survival function can subsequently be estimated using the Breslow estimator.
-
----
-
-## Training Strategy
-
-| Component | Configuration |
+| Component | Implementation |
 |---|---|
-| Framework | PyTorch |
-| Optimizer | AdamW |
-| Loss function | Cox partial likelihood |
-| Learning-rate scheduling | Warm-up + Cosine decay |
-| Regularization | Dropout and weight decay |
-| Numerical optimization | Mixed-precision training |
-| Gradient control | Gradient clipping |
-| Early stopping | Validation C-index |
-| Checkpointing | Best validation model |
+| Crop | Fixed physical crop of 128 mm around the tumour centre |
+| Resize | 64 × 64 × 64 per MRI sequence |
+| Encoder | Frozen ImageNet-pretrained ResNet-18 |
+| Slice extraction | Three central axial slices per sequence |
+| Feature extraction | Four MRI sequences, producing 2048 features per scan |
+| Caching | Features computed once per scan because the encoder is frozen |
+| Temporal projection | Projection to 32 dimensions |
+| Scan timing | Log-transformed days since the previous scan |
+| Temporal model | Single-layer GRU |
 
-### Data splitting
+The encoder is pretrained on natural images rather than MRI. This is a deliberate design choice for a relatively small cohort, reducing the number of trainable parameters and the risk of overfitting.
 
-Patient-level separation is used to prevent scans from the same patient appearing in different data splits.
+### 4.2 Tabular Branch
 
-The proposed evaluation strategy uses:
+The tabular branch combines clinical variables with 12 tumour-volume features.
 
-- 15% of patients as a held-out test set.
-- Three-fold cross-validation on the remaining patients.
+Clinical variables undergo:
+- Categorical one-hot encoding.
+- Median imputation and scaling of numerical variables.
 
-All preprocessing transformations, including normalization and PCA, must be learned independently within each training fold.
+Tumour-volume features include the volumes of four tumour sub-regions at the first and last available scans, together with their change per month.
 
----
+### 4.3 Survival Prediction Head
 
-## Evaluation Metrics
+The final GRU hidden state and tabular feature vector are concatenated and passed through dropout and a single linear layer to produce a log-risk score.
 
-The model is evaluated using survival-analysis metrics.
+Training uses the **Cox partial likelihood** with tied-event-time handling.
 
-| Metric | Purpose |
+Absolute survival risk is estimated using a **Breslow baseline hazard**, fitted exclusively on training patients.
+
+## 5. Model Variants
+
+All variants are evaluated using identical cross-validation folds.
+
+| Model | Inputs | Purpose |
+|---|---|---|
+| `clinical_volume_cox` | Clinical + tumour volumes | Conventional Cox baseline |
+| `tabular_net` | Clinical + tumour volumes | Small neural network baseline |
+| `imaging` | MRI features + scan gaps | Evaluates imaging-only predictive value |
+| `combined` | Imaging + tabular features | Full multimodal model |
+| `combined_no_gaps` | Imaging + tabular features, without scan gaps | Evaluates the contribution of scan timing |
+
+The deep learning model is considered beneficial only if it demonstrates improvement over the `clinical_volume_cox` baseline.
+
+## 6. Evaluation
+
+### Cross-Validation
+
+- Repeated stratified 5-fold cross-validation at the patient level.
+- Five repeats by default.
+- A separate inner split within each training fold for early stopping.
+- Identical folds across all model variants.
+
+### Evaluation Metrics
+
+| Metric | Evaluation |
 |---|---|
-| Concordance Index (C-index) | Measures how well the model ranks patient progression risk |
-| Time-dependent AUC | Evaluates discrimination at specified time horizons |
-| Integrated Brier Score (IBS) | Measures overall survival prediction error over time |
+| Concordance Index (C-index) | Overall survival risk discrimination |
+| Time-dependent AUC | 90, 180, and 365 days after the landmark |
+| Integrated Brier Score (IBS) | Overall prediction error across time |
 
-These metrics provide complementary assessments of risk ranking, time-dependent discrimination, and prediction accuracy.
+### Uncertainty and Statistical Comparison
 
----
+- Per-fold performance distributions.
+- Patient-level bootstrap confidence intervals using out-of-fold predictions.
+- Paired per-fold performance differences against `clinical_volume_cox`.
 
-## Repository Structure
+## 7. Repository Structure
 
 ```text
-Glioma_Progression_3D/
-│
-├── data/
-│   └── README.md
-│
-├── models/
-│   ├── cnn3d.py
-│   └── model.py
-│
-├── src/
-│   ├── dataset.py
-│   ├── preprocessing.py
-│   ├── train.py
-│   └── evaluate.py
-│
-├── notebooks/
-│   └── exploration.ipynb
-│
-├── outputs/
-│
-├── config.yaml
-├── requirements.txt
-├── main.py
-└── README.md
+image.png
+configs/
+    example.yaml          # Configuration template
+scripts/
+    run.py                # Cohort, feature extraction, CV and results
+
+src/glioma/
+    cohort.py             # Eligibility, time and event after landmark
+    clinical.py           # Clinical preprocessing and encoding
+    imaging.py            # MRI loading, tumour volumes and cropping
+    features.py           # Frozen ResNet-18 feature extraction
+    model.py              # GRU + tabular Cox model
+    survival.py           # Cox loss, Breslow baseline and metrics
+    train.py              # Fold training and early stopping
+    evaluate.py           # Repeated CV and model comparisons
+
+tests/
+    test_pipeline.py      # Pipeline validation tests
 ```
 
-### Main components
+## 8. Installation and Setup
 
-| File | Responsibility |
-|---|---|
-| `cnn3d.py` | 3D CNN volumetric feature extractor |
-| `model.py` | LSTM, clinical MLP, fusion and Cox prediction head |
-| `dataset.py` | Longitudinal MRI and clinical data loading |
-| `preprocessing.py` | MRI and clinical preprocessing |
-| `train.py` | Model training and optimization |
-| `evaluate.py` | Survival metrics and model evaluation |
-| `config.yaml` | Model and training configuration |
-| `main.py` | Main execution entry point |
-
----
-
-## Installation
-
-Clone the repository:
-
-```bash
-git clone https://github.com/sr237/glioma-progression.git
-
-cd Glioma_Progression_risk_Modeling
-```
-
-Create a virtual environment:
+Python 3.10–3.12 is recommended.
 
 ```bash
 python -m venv venv
-```
 
-Activate it:
+# Activate environment
+source venv/bin/activate
 
-```bash
 # Windows
 venv\Scripts\activate
 
-# Linux / macOS
-source venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
+# Install project dependencies
+pip install -e .
 pip install -r requirements.txt
 ```
 
----
+The first feature-extraction run downloads the pretrained ResNet-18 weights and therefore requires internet access.
 
-## Dataset Configuration
+## 9. Usage
 
-The MRI and clinical datasets should be downloaded separately from the original data source.
+### Step 1: Prepare the Dataset
 
-Configure the dataset paths in `config.yaml`:
+Download the MU-Glioma-Post dataset and its associated clinical workbook.
+
+### Step 2: Configure the Dataset Paths
+
+Copy the example configuration:
+
+```bash
+cp configs/example.yaml configs/local.yaml
+```
+
+Update the relevant paths and landmark settings in `configs/local.yaml`:
 
 ```yaml
-data:
-  mri_dir: "/path/to/mri_data"
-  clinical_file: "/path/to/clinical_data.csv"
-
-model:
-  input_channels: 8
-  volume_size: 64
-  max_timepoints: 6
-  cnn_features: 128
-  lstm_hidden: 256
-  clinical_features: 128
-
-training:
-  batch_size: 2
-  learning_rate: 0.0001
-  epochs: 100
-  folds: 3
+data_root: /path/to/MU-Glioma-Post
+clinical_excel: /path/to/clinical.xlsx
+landmark_scan: 2
 ```
 
-The configuration values should be synchronized with the actual implementation.
+**Note:** Clinical workbook column names must match exactly, including trailing spaces.
 
----
+### Step 3: Inspect the Landmark Cohort
 
-## Execution
-
-Run the training pipeline:
+Run cohort construction without model training:
 
 ```bash
-python main.py --mode train
+python scripts/run.py --config configs/local.yaml --cohort-only
 ```
 
-Evaluate a trained checkpoint:
+### Step 4: Run the Full Study
 
 ```bash
-python main.py --mode evaluate
+python scripts/run.py --config configs/local.yaml
 ```
 
-*The exact command-line arguments should match the implemented entry point.*
+This executes cohort construction, feature extraction, repeated cross-validation, model comparisons, and evaluation.
 
----
+### Step 5: Run Tests
 
-## Project Status
+```bash
+pytest -q
+```
 
-The repository is structured around the proposed 3D CNN–LSTM multimodal survival architecture.
+## 10. Limitations
 
-The following stages should be distinguished:
+- **Small cohort:** Landmark eligibility criteria may substantially reduce the number of patients and progression events, resulting in wide uncertainty intervals.
+- **Censoring approximation:** The last MRI day is used as a proxy for the end of follow-up.
+- **Image representation:** The encoder is pretrained on natural images and processes only three axial slices per MRI sequence, limiting the spatial information captured.
+- **Segmentation quality:** Automated tumour masks are used as provided and may contain segmentation errors.
+- **Single-centre dataset:** The dataset includes mixed scanner types and field strengths, with no external validation.
+- **Retrospective data:** Clinical variables may contain missing or incomplete entries.
+- **Landmark dependency:** Changing the landmark scan changes cohort eligibility and potentially model performance. Alternative landmarks have not yet been evaluated.
 
-- **Architecture:** 3D CNN, temporal LSTM, clinical MLP, multimodal fusion and Cox survival head.
-- **Implementation validation:** Synthetic input tests, forward-pass checks, loss validation and checkpoint serialization.
-- **Clinical evaluation:** Requires the actual MRI and clinical dataset, patient-level validation and independent test evaluation.
+## 11. Disclaimer
 
-No clinical performance claims should be made until experiments on the actual dataset have been completed.
+This repository contains research software intended for methodological investigation of longitudinal MRI and survival prediction in glioma.
 
----
+It has not been validated for clinical use and must not be used to guide patient care or treatment decisions.
 
-## Future Directions
+## 12. Acknowledgements
 
-- Incorporating attention mechanisms for longitudinal MRI feature aggregation.
-- Investigating transformer-based temporal representations.
-- Exploring explainability methods for volumetric tumour features.
-- Evaluating modality-specific contributions through ablation studies.
-- Assessing model generalizability across independent glioma cohorts.
-
----
-
-## Acknowledgements
-
-This project builds upon research in deep learning, longitudinal medical image analysis, multimodal representation learning and survival analysis.
-
-**Dataset:** [The Cancer Imaging Archive (TCIA)](https://www.cancerimagingarchive.net/)
-
+- MU-Glioma-Post dataset authors.
+- [The Cancer Imaging Archive (TCIA)](https://www.cancerimagingarchive.net/).
+- Open-source frameworks and libraries: PyTorch, scikit-survival, scikit-learn, and nibabel.

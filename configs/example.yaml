@@ -1,0 +1,42 @@
+# Copy to configs/local.yaml and set paths for your machine.
+data_root: /path/to/MU-Glioma-Post
+clinical_excel: /path/to/clinical.xlsx
+sheet: data
+cache_dir: outputs/cache
+
+landmark_scan: 2
+id_col: Patient_ID
+event_col: Progression
+event_day_col: "Time to First Progression (Days)"
+mri_day_cols:
+  - "Number of Days from Diagnosis to 1st MRI (Timepoint_1) "
+  - "Number of Days from Diagnosis to 2nd MRI (Timepoint_2) "
+  - "Number of Days from Diagnosis to 3rd MRI (Timepoint_3) "
+  - "Number of Days from Diagnosis to 4th MRI (Timepoint_4) "
+  - "Number of Days from Diagnosis to 5th MRI (Timepoint_5) "
+  - "Number of Days from Diagnosis to 6th MRI (Timepoint_6) "
+
+numeric_cols:
+  - Age at diagnosis
+categorical_cols:
+  - Sex at Birth
+  - Primary Diagnosis
+  - Grade of Primary Brain Tumor
+  - MGMT methylation
+  - 1p/19q
+
+crop_mm: 128
+size: 64
+folds: 5
+repeats: 5
+seed: 42
+epochs: 200
+patience: 20
+early_stop_fraction: 0.15
+lr: 0.001
+weight_decay: 0.01
+cox_alpha: 1.0
+hidden_dim: 32
+horizons: [90, 180, 365]
+bootstrap_replicates: 1000
+output_dir: outputs

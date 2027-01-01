@@ -1,0 +1,11 @@
+outputs/
+configs/local.yaml
+synthetic/
+data/
+*.nii
+*.nii.gz
+*.xlsx
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
