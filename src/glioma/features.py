@@ -1,4 +1,4 @@
-"""Frozen ImageNet ResNet-18 2.5D embeddings and per-patient cache."""
+"""Frozen 2D/3D ResNet-18 embeddings and per-patient feature cache."""
 
 from __future__ import annotations
 
@@ -68,8 +68,17 @@ def embed_3d(volume: torch.Tensor, network, device: str | torch.device) -> np.nd
 
 def cache_path(cache_dir: Path, patient_id, cfg: dict) -> Path:
     encoder = encoder_name(cfg)
-    key = (f"{patient_id}|{cfg['landmark_scan']}|{cfg['crop_mm']}|{cfg['size']}|"
-           f"{ENCODERS[encoder]}")
+    data_root = Path(cfg["data_root"]).expanduser().resolve()
+    weights_hash = "none"
+    if encoder == "medicalnet_resnet18_3d":
+        weights_path = Path(cfg["weights_3d"]).expanduser()
+        digest = hashlib.sha256()
+        with weights_path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        weights_hash = digest.hexdigest()
+    key = (f"{patient_id}|{data_root}|{cfg['landmark_scan']}|{cfg['crop_mm']}|"
+           f"{cfg['size']}|{ENCODERS[encoder]}|{weights_hash}")
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     return cache_dir / f"{digest}.npz"
 

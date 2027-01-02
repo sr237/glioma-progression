@@ -105,8 +105,11 @@ def _bootstrap_oof(oof, references, horizons, n_bootstrap, seed, fold_results):
     for (variant, metric), samples in pair_draws.items():
         finite = np.asarray(samples, dtype=float)
         finite = finite[np.isfinite(finite)]
+        fold_scores = fold_results.pivot(index="split", columns="variant", values=metric)
+        fold_differences = (fold_scores[variant] - fold_scores["clinical_volume_cox"]).dropna()
+        paired_estimate = float(fold_differences.mean()) if len(fold_differences) else np.nan
         records.append({"variant": f"{variant}-clinical_volume_cox", "metric": metric,
-                        "estimate": np.nan,
+                        "estimate": paired_estimate,
                         "ci_low": float(np.quantile(finite, 0.025)) if len(finite) else np.nan,
                         "ci_high": float(np.quantile(finite, 0.975)) if len(finite) else np.nan,
                         "bootstrap_replicates": int(len(finite))})

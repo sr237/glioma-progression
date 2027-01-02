@@ -39,6 +39,24 @@ def test_no_post_landmark_data_reaches_image_inputs(tmp_path, monkeypatch):
     assert volumes.shape == (12,)
 
 
+def test_cache_path_includes_data_root_and_3d_weights_hash(tmp_path):
+    from glioma.features import cache_path
+
+    weights = tmp_path / "medicalnet.pth"
+    weights.write_bytes(b"first checkpoint")
+    base = {**CFG, "encoder": "medicalnet_resnet18_3d",
+            "weights_3d": str(weights), "data_root": str(tmp_path / "data-a")}
+    path_a = cache_path(tmp_path / "cache", "P1", base)
+    path_other_root = cache_path(
+        tmp_path / "cache", "P1", {**base, "data_root": str(tmp_path / "data-b")}
+    )
+    weights.write_bytes(b"second checkpoint")
+    path_other_weights = cache_path(tmp_path / "cache", "P1", base)
+
+    assert path_a != path_other_root
+    assert path_a != path_other_weights
+
+
 def test_crop_size_uses_non_one_mm_spacing():
     volume = np.arange(30 * 30 * 30, dtype=np.float32).reshape(30, 30, 30)
     crop = crop_fixed_mm(volume, (15, 15, 15), (2.0, 2.5, 5.0), crop_mm=10.0)
@@ -98,6 +116,16 @@ def test_full_train_and_evaluate_on_small_fake_data():
     assert len(results["oof"]) == n * 5
     assert not results["paired"].empty
     assert not results["cis"].empty
+    for row in results["cis"].itertuples():
+        if not row.variant.endswith("-clinical_volume_cox"):
+            continue
+        variant = row.variant.removesuffix("-clinical_volume_cox")
+        variant_folds = results["folds"].query("variant == @variant").set_index("split")
+        baseline_folds = results["folds"].query(
+            "variant == 'clinical_volume_cox'"
+        ).set_index("split")
+        expected = (variant_folds[row.metric] - baseline_folds[row.metric]).mean()
+        assert row.estimate == pytest.approx(expected)
 
 
 def test_3d_encoder_output_shape():

@@ -6,7 +6,7 @@ A reproducible, leakage-controlled comparison of clinical, imaging, and combined
 
 
 
-![Study Pipeline](image.png)
+![Study Pipeline](glioma_arch.png)
 
 ---
 
@@ -49,7 +49,7 @@ Each scan folder contains four MRI sequences (T1, T1CE, T2, and FLAIR) and a tum
 |---|---|
 | Landmark = *k*-th MRI (default: 2, configurable) | Defines the prediction timepoint |
 | Use only scans available up to the landmark | Prevents future information leakage |
-| Include patients progression-free after the landmark | Ensures prediction looks forward |
+| Include patients progression-free at the landmark | Ensures prediction looks forward |
 | Start survival time at the landmark day | Excludes diagnosis-to-landmark time |
 | Exclude unknown progression labels | Avoids treating missing outcomes as negative |
 | Censoring time = last MRI day | Approximates the end of follow-up |
@@ -58,9 +58,8 @@ Each scan folder contains four MRI sequences (T1, T1CE, T2, and FLAIR) and a tum
 
 - Model inputs are restricted to an approved and reviewed column list.
 - Progression type, second progression, hospice, death, and all post-landmark dates are excluded.
-- Treatment variables are included only when dated on or before the landmark.
 - Imputation, encoding, scaling, and the Breslow baseline hazard are fitted using training folds only.
-- Automated tests verify that information dated after the landmark does not enter model inputs.
+- Automated tests verify that progression type and hospice fields are excluded from the clinical feature frame, and that image feature extraction reads only scan folders through the landmark. They do not check every possible source of temporal leakage.
 
 ## 4. Model Architecture
 
@@ -136,7 +135,7 @@ All variants are evaluated using identical cross-validation folds.
 | `tabular_net` | Clinical + tumour volumes | Small neural network baseline |
 | `imaging` | MRI features + scan gaps | Evaluates imaging-only predictive value |
 | `combined` | Imaging + tabular features | Full multimodal model |
-| `combined_no_gaps` | Imaging + tabular features, without scan gaps | Evaluates the contribution of scan timing |
+| `combined_no_gaps` | Imaging + tabular features, without scan gaps | Removes scan-gap inputs; timing information remains through tumour-volume change per month |
 
 The deep learning model is considered beneficial only if it demonstrates improvement over the `clinical_volume_cox` baseline.
 
@@ -166,12 +165,15 @@ The deep learning model is considered beneficial only if it demonstrates improve
 ## 7. Repository Structure
 
 ```text
-image.png
+glioma_architecture_styled.png
 configs/
     example.yaml          # Configuration template
     medicalnet3d.yaml     # MedicalNet 3D encoder configuration
+data/
+    README.md             # Local data path configuration note
 scripts/
     run.py                # Cohort, feature extraction, CV and results
+    make_synthetic.py     # Generate explicitly fake data for code-path testing
 
 src/glioma/
     cohort.py             # Eligibility, time and event after landmark
@@ -233,6 +235,16 @@ landmark_scan: 2
 **Note:** Clinical workbook column names must match exactly, including trailing spaces.
 
 To use the 3D encoder, set `encoder: medicalnet_resnet18_3d` and provide the local checkpoint path in `weights_3d`. `configs/medicalnet3d.yaml` is an example configuration.
+
+### Synthetic Data for Code-Path Testing
+
+`scripts/make_synthetic.py` generates fake MRI scans and a fake clinical workbook. For example:
+
+```bash
+python scripts/make_synthetic.py --out synthetic --n 203
+```
+
+These files are for testing code paths only; results from them have no scientific meaning. Set `data_root` and `clinical_excel` to the generated files and use a separate `cache_dir` (for example, `synthetic/cache`) from any real-data cache.
 
 ### Step 3: Inspect the Landmark Cohort
 
